@@ -1,0 +1,499 @@
+<!doctype html>
+<html lang="fa">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Shadow in the Corridor — بازی ترسناک</title>
+<style>
+  :root{--bg:#020202; --panel:#0b0b0b; --accent:#ff3b3b; --muted:#bbb;}
+  html,body{height:100%;margin:0;background:linear-gradient(180deg,#000,#0a0a0a);color:#eee;font-family:sans-serif;display:flex;align-items:stretch;}
+  #left {width:64%;min-width:720px;background:#000;display:flex;align-items:center;justify-content:center;}
+  canvas{background:#050505;border-right:6px solid rgba(255,0,0,0.02);display:block;}
+  #ui {flex:1;padding:20px;box-sizing:border-box;background:var(--panel);display:flex;flex-direction:column;gap:12px;}
+  h1{margin:0;color:var(--accent);letter-spacing:2px}
+  .info{background:rgba(0,0,0,0.35);padding:10px;border-radius:8px}
+  .row{display:flex;gap:8px;align-items:center;}
+  button{padding:10px 14px;border-radius:8px;border:0;background:var(--accent);color:#111;font-weight:700;cursor:pointer}
+  .muted{color:var(--muted);font-size:14px}
+  #overlayMsg{padding:10px;border-radius:8px;background:#111;color:#fff;}
+  #startContainer{display:flex;gap:10px;align-items:center}
+  .big{font-size:18px}
+  progress{width:100%;height:14px;border-radius:8px;overflow:hidden}
+  #log{flex:1;background:#050505;padding:8px;border-radius:8px;overflow:auto;font-size:14px;color:#ddd}
+  footer{font-size:12px;color:#999}
+  @media (max-width:900px){ #left{display:none} canvas{display:none} }
+</style>
+</head>
+<body>
+  <div id="left">
+    <canvas id="gameCanvas" width="900" height="600"></canvas>
+  </div>
+
+  <div id="ui">
+    <h1>Shadow in the Corridor</h1>
+
+    <div class="info">
+      <div class="row">
+        <div style="flex:1">
+          <div class="muted">هدف:</div>
+          <div>راهرو را گشته، کلید را پیدا کن و از خروج فرار کن — مواظب سایه باش</div>
+        </div>
+        <div id="startContainer">
+          <button id="startBtn" class="big">START</button>
+          <button id="muteBtn">خاموش/روشن صدا</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="info row">
+      <div style="flex:1">
+        <div class="muted">باتری چراغ‌قوه</div>
+        <progress id="battery" value="100" max="100"></progress>
+      </div>
+      <div style="width:160px">
+        <div class="muted">کلید</div>
+        <div id="hasKey">ندارد</div>
+      </div>
+    </div>
+
+    <div class="info row">
+      <div style="flex:1">
+        <div class="muted">زمان باقی‌مانده</div>
+        <div id="timer">120</div>
+      </div>
+      <div style="width:160px">
+        <div class="muted">وضعیت</div>
+        <div id="status">آماده</div>
+      </div>
+    </div>
+
+    <div class="info">
+      <div class="muted">دستورالعمل‌ها</div>
+      <div>- با WASD یا ←↑→↓ حرکت کن. Space چراغ‌قوه روشن/خاموش می‌کند.</div>
+      <div>- وقتی صدا بالا رفت یا چراغ روشن شد، سایه به سمت تو می‌آید.</div>
+      <div>- روی باتری‌ها کلیک کن یا برو رویشان تا شارژ شوی.</div>
+    </div>
+
+    <div id="log" class="info">لاگ بازی ظاهر می‌شود...</div>
+
+    <div class="info row">
+      <div style="flex:1" id="hint">شروع کن تا نقشه تصادفی ساخته شود.</div>
+      <div style="width:180px" id="overlayMsg"></div>
+    </div>
+
+    <footer>طراحی: نمونه وب — برای اجرا روی دسکتاپ توصیه می‌شود.</footer>
+  </div>
+
+<!-- صوت: اگر فایل‌های محلی horror.mp3 و boiled.mp3 کنار HTML باشن استفاده می‌کنه -->
+<audio id="audio_horror" loop preload="auto">
+  <source src="horror.mp3" type="audio/mpeg">
+</audio>
+<audio id="audio_boiled" loop preload="auto">
+  <source src="boiled.mp3" type="audio/mpeg">
+</audio>
+
+<script>
+/* ====== بازی — Shadow in the Corridor ======
+   کنترل‌ها، منطق ساده AI، نقشه تصادفی، صوت (local MP3 fallback -> WebAudio)
+   ذخیره کن به فایل و اجرا کن در مرورگر. لازم است روی START کلیک کنی.
+============================================= */
+
+document.addEventListener('DOMContentLoaded', ()=>{
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const batteryBar = document.getElementById('battery');
+const timerEl = document.getElementById('timer');
+const statusEl = document.getElementById('status');
+const hasKeyEl = document.getElementById('hasKey');
+const logEl = document.getElementById('log');
+const hintEl = document.getElementById('hint');
+const overlayMsg = document.getElementById('overlayMsg');
+
+let WIDTH = canvas.width, HEIGHT = canvas.height;
+
+// گیم‌جهان
+const TILE = 40;
+const COLS = Math.floor(WIDTH / TILE);
+const ROWS = Math.floor(HEIGHT / TILE);
+
+// بازیکن
+let player = { x: Math.floor(COLS/2), y: Math.floor(ROWS/2), px:0, py:0, speed:0.12 };
+let lightOn = false, battery = 100;
+let hasKey = false;
+
+// سایه (enemy)
+let shadow = { x: 1, y: 1, px:0, py:0, speed:0.06, alert:0 };
+
+// آیتم‌ها
+let batteries = [], keys = [], exitPos = null;
+
+// زمان
+let totalTime = 120;
+let running=false;
+let lastTime=0;
+let map=[];
+
+// صوت
+let useLocalAudio = false;
+const audH = document.getElementById('audio_horror');
+const audB = document.getElementById('audio_boiled');
+let audioMuted = false;
+
+// WebAudio fallback ambience (if no local files)
+let webAudio = null, webMaster = null;
+let webNoiseNode = null;
+
+// ورودی
+const keysDown = {};
+
+// helper log
+function log(msg){
+  const t = new Date().toLocaleTimeString();
+  logEl.innerHTML = `<div>[${t}] ${msg}</div>` + logEl.innerHTML;
+}
+
+// پوریشن: ساخت نقشه ساده با راهروها (تصادفی)
+function genMap(){
+  map = Array.from({length:ROWS}, ()=>Array.from({length:COLS}, ()=>1)); // 1=wall,0=floor
+  // carve random walk corridors
+  let cx = Math.floor(Math.random()*COLS);
+  let cy = Math.floor(Math.random()*ROWS);
+  map[cy][cx]=0;
+  for(let i=0;i<300;i++){
+    const dir = Math.floor(Math.random()*4);
+    if(dir===0) cx = Math.min(COLS-2, cx+1);
+    if(dir===1) cx = Math.max(1, cx-1);
+    if(dir===2) cy = Math.min(ROWS-2, cy+1);
+    if(dir===3) cy = Math.max(1, cy-1);
+    map[cy][cx]=0;
+    // open neighbors
+    if(Math.random()<0.4){
+      const nx=cx+ (Math.random()<0.5?1:-1);
+      const ny=cy+ (Math.random()<0.5?1:-1);
+      if(nx>0 && nx<COLS && ny>0 && ny<ROWS) map[ny][nx]=0;
+    }
+  }
+  // ensure player spawn on floor
+  player.x = Math.floor(COLS/2); player.y = Math.floor(ROWS/2);
+  if(map[player.y][player.x]===1){
+    // find nearest floor
+    for(let r=0;r<ROWS;r++) for(let c=0;c<COLS;c++) if(map[r][c]===0){ player.x=c; player.y=r; r=ROWS; break;}
+  }
+
+  // spawn pickups
+  batteries = []; keys = [];
+  for(let i=0;i<6;i++){
+    spawnItem('battery');
+  }
+  spawnItem('key');
+  // exit: find far from player
+  let ex,ey; do{ ex=Math.floor(Math.random()*COLS); ey=Math.floor(Math.random()*ROWS); }while(map[ey][ex]!==0 || Math.hypot(ex-player.x,ey-player.y)<8);
+  exitPos = {x:ex,y:ey};
+}
+
+// spawn battery/key on random floor tile
+function spawnItem(type){
+  for(let attempts=0;attempts<200;attempts++){
+    const x = Math.floor(Math.random()*COLS);
+    const y = Math.floor(Math.random()*ROWS);
+    if(map[y][x]===0 && !(x===player.x && y===player.y)){
+      if(type==='battery'){ batteries.push({x,y}); return; }
+      if(type==='key'){ keys.push({x,y}); return; }
+    }
+  }
+}
+
+// draw
+function draw(){
+  ctx.clearRect(0,0,WIDTH,HEIGHT);
+
+  // camera center on player
+  const camX = player.x * TILE - WIDTH/2 + TILE/2;
+  const camY = player.y * TILE - HEIGHT/2 + TILE/2;
+
+  // draw floor/walls
+  for(let r=0;r<ROWS;r++){
+    for(let c=0;c<COLS;c++){
+      const sx = c*TILE - camX, sy = r*TILE - camY;
+      if(sx+TILE<0 || sy+TILE<0 || sx>WIDTH || sy>HEIGHT) continue;
+      if(map[r][c]===1){
+        ctx.fillStyle = '#111';
+        ctx.fillRect(sx,sy,TILE,TILE);
+      } else {
+        ctx.fillStyle = '#121212';
+        ctx.fillRect(sx,sy,TILE,TILE);
+      }
+    }
+  }
+
+  // draw exit
+  if(exitPos){
+    const sx = exitPos.x*TILE - camX, sy = exitPos.y*TILE - camY;
+    ctx.fillStyle = '#003300';
+    ctx.fillRect(sx+TILE*0.1, sy+TILE*0.1, TILE*0.8, TILE*0.8);
+  }
+
+  // draw batteries
+  batteries.forEach(b=>{
+    const sx = b.x*TILE - camX, sy = b.y*TILE - camY;
+    ctx.fillStyle = '#ffd86b';
+    ctx.fillRect(sx+TILE*0.2, sy+TILE*0.2, TILE*0.6, TILE*0.6);
+  });
+
+  // draw keys
+  keys.forEach(k=>{
+    const sx = k.x*TILE - camX, sy = k.y*TILE - camY;
+    ctx.fillStyle = '#a8f';
+    ctx.beginPath();
+    ctx.arc(sx+TILE/2, sy+TILE/2, TILE*0.18, 0, Math.PI*2);
+    ctx.fill();
+  });
+
+  // draw shadow (enemy) with red aura if alert
+  const sx = shadow.x*TILE - camX, sy = shadow.y*TILE - camY;
+  ctx.save();
+  const dist = Math.hypot(player.x-shadow.x, player.y-shadow.y);
+  const alpha = Math.min(1, 0.9 - dist*0.04 + shadow.alert*0.4);
+  ctx.globalAlpha = 0.9;
+  ctx.fillStyle = `rgba(20,0,0,${0.6 + shadow.alert*0.3})`;
+  ctx.beginPath();
+  ctx.ellipse(sx+TILE/2, sy+TILE/2, TILE*0.6, TILE*0.9, 0, 0, Math.PI*2);
+  ctx.fill();
+  ctx.restore();
+
+  // player flashlight cone: if on, draw light cone
+  const px = player.x*TILE - camX + TILE/2;
+  const py = player.y*TILE - camY + TILE/2;
+  if(lightOn){
+    ctx.globalCompositeOperation = 'lighter';
+    const grad = ctx.createRadialGradient(px,py,0,px,py, TILE*6);
+    grad.addColorStop(0,'rgba(255,240,200,0.9)');
+    grad.addColorStop(0.6,'rgba(255,200,150,0.25)');
+    grad.addColorStop(1,'rgba(0,0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(px,py,TILE*6,0,Math.PI*2);
+    ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
+  } else {
+    // small ambient around player
+    ctx.fillStyle = 'rgba(30,30,30,0.7)';
+    ctx.beginPath();
+    ctx.arc(px,py,TILE*1.1,0,Math.PI*2);
+    ctx.fill();
+  }
+
+  // player drawn last
+  ctx.fillStyle = '#8ad';
+  ctx.beginPath();
+  ctx.arc(px,py,TILE*0.35,0,Math.PI*2);
+  ctx.fill();
+
+  // HUD overlay (mini)
+  ctx.fillStyle = '#fff';
+  ctx.font = '12px monospace';
+  ctx.fillText('Battery: '+Math.round(battery)+'%', 8, 16);
+  ctx.fillText('Key: '+(hasKey?'Yes':'No'), 8, 32);
+}
+
+// update logic
+function update(dt){
+  // movement
+  let mvx=0,mvy=0;
+  if(keysDown['ArrowUp']||keysDown['w']) mvy=-1;
+  if(keysDown['ArrowDown']||keysDown['s']) mvy=1;
+  if(keysDown['ArrowLeft']||keysDown['a']) mvx=-1;
+  if(keysDown['ArrowRight']||keysDown['d']) mvx=1;
+  const mag = Math.hypot(mvx,mvy) || 1;
+  const moveSpeed = player.speed * (dt*60);
+  let nx = player.x + (mvx/mag) * moveSpeed;
+  let ny = player.y + (mvy/mag) * moveSpeed;
+
+  // collide with walls (tile check)
+  const tx = Math.floor(nx), ty = Math.floor(ny);
+  if(tx>0 && tx<COLS && ty>0 && ty<ROWS && map[ty][tx]===0){
+    player.x = nx; player.y = ny;
+  }
+
+  // battery drain if light on or moving fast
+  if(lightOn) battery -= 0.04 * (dt*60);
+  if(mvx||mvy) battery -= 0.008 * (dt*60);
+  battery = Math.max(0, battery);
+  batteryBar.value = battery;
+
+  // pickup detection (if player on tile)
+  const px = Math.floor(player.x), py = Math.floor(player.y);
+  for(let i=batteries.length-1;i>=0;i--){
+    const b = batteries[i];
+    if(b.x===px && b.y===py){
+      battery = Math.min(100, battery + 30);
+      batteries.splice(i,1);
+      log('باتری جمع شد');
+    }
+  }
+  for(let i=keys.length-1;i>=0;i--){
+    const k = keys[i];
+    if(k.x===px && k.y===py){
+      hasKey = true; keys.splice(i,1);
+      hasKeyEl.textContent = 'دارد';
+      log('کلید پیدا شد');
+    }
+  }
+
+  // exit check
+  if(hasKey && exitPos && px===exitPos.x && py===exitPos.y){
+    endGame(true);
+  }
+
+  // shadow AI: moves towards player with speed impacted by alert (sound)
+  // alert increases if player makes noise: walking + lightOn increases "sound"
+  const soundLevel = ( ( (keysDown['ArrowUp']||keysDown['w']) || (keysDown['ArrowDown']||keysDown['s']) ) ? 1 : 0 ) + (lightOn?1:0);
+  // shadow alert increases with sound
+  shadow.alert = Math.min(1, shadow.alert + 0.008*soundLevel*(dt*60) - 0.004*(dt*60));
+  // move towards player
+  const dx = player.x - shadow.x, dy = player.y - shadow.y;
+  if(Math.hypot(dx,dy) > 0.2){
+    const sp = shadow.speed * (1 + shadow.alert*1.6) * (dt*60);
+    shadow.x += (dx/Math.hypot(dx,dy))*sp;
+    shadow.y += (dy/Math.hypot(dx,dy))*sp;
+  }
+
+  // if shadow near -> caught
+  if(Math.hypot(player.x-shadow.x, player.y-shadow.y) < 0.6){
+    endGame(false);
+  }
+
+  // time
+  totalTime -= dt;
+  if(totalTime <= 0){ endGame(false); }
+  timerEl.textContent = Math.ceil(totalTime);
+
+  // status
+  statusEl.textContent = running? 'در حال بازی' : 'آماده';
+}
+
+// main loop
+function loop(ts){
+  if(!lastTime) lastTime = ts;
+  const dt = Math.min(0.04, (ts - lastTime)/1000); lastTime = ts;
+  if(running){
+    update(dt);
+    draw();
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+// controls
+document.addEventListener('keydown', e=>{ keysDown[e.key]=true; if(e.key===' '){ e.preventDefault(); toggleLight(); } });
+document.addEventListener('keyup', e=>{ keysDown[e.key]=false; });
+
+function toggleLight(){
+  if(!running) return;
+  if(battery<=0){ overlay('باتری تموم شد'); return; }
+  lightOn = !lightOn;
+  overlay(lightOn? 'چراغ روشن' : 'چراغ خاموش', 800);
+  if(lightOn) log('چراغ روشن شد');
+}
+
+// overlay messages
+let overlayTimer = null;
+function overlay(txt,ms=1200){
+  overlayMsg.textContent = txt;
+  setTimeout(()=>{ if(overlayMsg.textContent===txt) overlayMsg.textContent = ''; }, ms);
+}
+
+// start / end
+function startGame(){
+  if(running) return;
+  // check for local audio files existence: attempt play once — if plays, use local
+  useLocalAudio = false;
+  try{
+    // try play local short blob: if source exists, play will start on user gesture
+    audH.currentTime = 0; audH.volume = 0.7;
+    audB.currentTime = 0; audB.volume = 0.55;
+    audH.play().then(()=>{ useLocalAudio = true; log('از فایل‌های صوتی محلی استفاده می‌شود'); }).catch(()=>{ /* blocked or not exist */ });
+  }catch(e){}
+  // also init web audio ambience fallback (will be silent until we resume)
+  initWebFallback();
+
+  genMap();
+  // place shadow far from player
+  shadow.x = 1; shadow.y = 1;
+  // randomize shadow spawn to a valid floor
+  for(let r=0;r<ROWS;r++) for(let c=0;c<COLS;c++) if(map[r][c]===0 && Math.hypot(c-player.x,r-player.y)>10){ shadow.x=c; shadow.y=r; r=ROWS; break;}
+  running = true; lastTime=0; totalTime = 120; battery = 100; hasKey=false; hasKeyEl.textContent='ندارد'; overlayMsg.textContent='';
+  log('بازی شروع شد — مواظب باش!');
+}
+
+// end game
+function endGame(win){
+  running=false;
+  if(win){ overlay('تو فرار کردی! برنده شدی 🎉', 5000); log('بازیکن فرار کرد — برد'); }
+  else{ overlay('Game Over — Caught', 5000); log('باخت — سایه یافتت کرد'); }
+  // stop audios
+  try{ audH.pause(); audB.pause(); }catch(e){}
+  // optionally keep web audio playing as ambience or stop
+}
+
+// WebAudio fallback: simple ambience similar to initial code
+function initWebFallback(){
+  if(webAudio) return;
+  try{
+    webAudio = new (window.AudioContext || window.webkitAudioContext)();
+    webMaster = webAudio.createGain(); webMaster.gain.value = 0.6; webMaster.connect(webAudio.destination);
+
+    // noise buffer
+    const length = webAudio.sampleRate * 2;
+    const buf = webAudio.createBuffer(1, length, webAudio.sampleRate);
+    const d = buf.getChannelData(0);
+    for(let i=0;i<length;i++) d[i] = (Math.random()*2-1) * Math.pow(Math.random(),3);
+    webNoiseNode = webAudio.createBufferSource();
+    webNoiseNode.buffer = buf; webNoiseNode.loop = true;
+    const ng = webAudio.createGain(); ng.gain.value = 0.04;
+    webNoiseNode.connect(ng); ng.connect(webMaster);
+    webNoiseNode.start();
+
+    // low oscillators
+    for(let i=0;i<2;i++){
+      const o = webAudio.createOscillator();
+      o.type = i%2===0 ? 'sawtooth' : 'triangle';
+      o.frequency.value = 40 + Math.random()*80;
+      const g = webAudio.createGain(); g.gain.value = 0.02 + Math.random()*0.02;
+      o.connect(g); g.connect(webMaster); o.start();
+    }
+  }catch(e){ console.warn('WebAudio init failed', e); }
+}
+
+// mute toggle
+document.getElementById('muteBtn').addEventListener('click', ()=>{
+  audioMuted = !audioMuted;
+  audH.muted = audioMuted; audB.muted = audioMuted;
+  if(webMaster) webMaster.gain.value = audioMuted?0:0.6;
+  log(audioMuted? 'صدا خاموش شد' : 'صدا روشن شد');
+});
+
+// start btn
+document.getElementById('startBtn').addEventListener('click', async ()=>{
+  // resume web audio on user gesture
+  try{ if(webAudio && webAudio.state === 'suspended') await webAudio.resume(); }catch(e){}
+  startGame();
+  // play local audios if available and allowed
+  audH.play().catch(()=>{});
+  audB.play().catch(()=>{});
+});
+
+// responsive canvas
+window.addEventListener('resize', ()=>{
+  // optional: scale canvas if container changes
+});
+
+// initial hint
+log('برای شروع روی START کلیک کن. Space چراغ را روشن/خاموش می‌کند. با WASD حرکت کن.');
+hintEl.textContent = 'START را بزن — موفق باشی.';
+
+}); // DOMContentLoaded end
+</script>
+</body>
+</html>
